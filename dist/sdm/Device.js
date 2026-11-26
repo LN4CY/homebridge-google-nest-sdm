@@ -7,13 +7,24 @@ exports.Device = void 0;
 const lodash_1 = __importDefault(require("lodash"));
 const ApiError_1 = require("./ApiError");
 class Device {
-    constructor(smartdevicemanagement, device, log) {
+    constructor(smartdevicemanagement, device, log, config) {
+        var _a, _b;
         this.smartdevicemanagement = smartdevicemanagement;
         this.device = device;
         this.lastRefresh = Date.now();
+        let customName = (_b = (_a = device.traits) === null || _a === void 0 ? void 0 : _a['sdm.devices.traits.Info']) === null || _b === void 0 ? void 0 : _b.customName;
+        if ((config === null || config === void 0 ? void 0 : config.deviceNameOverrides) && device.name) {
+            const matchedKey = Object.keys(config.deviceNameOverrides).find(key => device.name === key || device.name.includes(key));
+            if (matchedKey) {
+                customName = config.deviceNameOverrides[matchedKey];
+            }
+        }
         const parent = lodash_1.default.find(device.parentRelations, relation => relation.displayName);
-        this.displayName = parent === null || parent === void 0 ? void 0 : parent.displayName;
+        const rawName = customName || (parent === null || parent === void 0 ? void 0 : parent.displayName) || '';
+        const sanitized = rawName.replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
+        this.displayName = sanitized || undefined;
         this.log = log;
+        this.config = config || {};
     }
     event(event) {
         if (event.resourceUpdate && event.resourceUpdate.traits) {

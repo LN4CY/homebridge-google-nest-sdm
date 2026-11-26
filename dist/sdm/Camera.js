@@ -30,6 +30,7 @@ const Commands = __importStar(require("./Commands"));
 const axios_1 = __importDefault(require("axios"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
+const child_process_1 = require("child_process");
 const lodash_1 = __importDefault(require("lodash"));
 const Traits = __importStar(require("./Traits"));
 const ApiError_1 = require("./ApiError");
@@ -37,11 +38,33 @@ class Camera extends Device_1.Device {
     constructor() {
         super(...arguments);
         this.image = null;
+        this.lastStreamSnap = 0;
     }
     getDisplayName() {
-        return this.displayName ? this.displayName + ' Camera' : 'Unknown';
+        if (!this.displayName)
+            return 'Unknown';
+        if (this.displayName.toLowerCase().includes('camera') || this.displayName.toLowerCase().includes('doorbell')) {
+            return this.displayName;
+        }
+        return this.displayName + ' Camera';
+    }
+    getSnapshotFilePath() {
+        const deviceId = this.getName().split('/').pop();
+        if (!deviceId)
+            return null;
+        const snapDir = this.config.snapshotDir || Camera.DEFAULT_SNAPSHOT_DIR;
+        return path_1.default.join(snapDir, `${deviceId}.jpg`);
     }
     async getSnapshot() {
+        try {
+            const snapFile = this.getSnapshotFilePath();
+            if (snapFile && fs_1.default.existsSync(snapFile)) {
+                return await fs_1.default.promises.readFile(snapFile);
+            }
+        }
+        catch (_a) {
+            // Fall through to in-memory event image or placeholder logo
+        }
         if (this.image)
             return this.image;
         //Nest cams do not have any method to get a current snapshot,
@@ -67,18 +90,79 @@ class Camera extends Device_1.Device {
             [1600, 1200, 30]
         ];
     }
+    async captureStreamSnapshot() {
+        var _a;
+        const now = Date.now();
+        if (this.lastStreamSnap && (now - this.lastStreamSnap < 30000)) {
+            return;
+        }
+        this.lastStreamSnap = now;
+        const snapFile = this.getSnapshotFilePath();
+        if (!snapFile)
+            return;
+        try {
+            const { getStreamer } = require('../NestStreamer');
+            const streamer = await getStreamer(this.log, this, this.config);
+            const stream = await streamer.initialize();
+            if (!stream)
+                return;
+            const tempFile = `${snapFile}.tmp.jpg`;
+            const pathToFfmpeg = this.config.ffmpegPath || Camera.DEFAULT_FFMPEG_PATH;
+            const args = stream.args.split(/\s+/).concat(['-frames:v', '1', '-q:v', '2', '-y', tempFile]);
+            const proc = (0, child_process_1.spawn)(pathToFfmpeg, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+            if (stream.stdin && proc.stdin) {
+                proc.stdin.write(stream.stdin);
+                proc.stdin.end();
+            }
+            let cleaned = false;
+            const cleanup = async (success) => {
+                if (cleaned)
+                    return;
+                cleaned = true;
+                try {
+                    proc.kill('SIGKILL');
+                }
+                catch ( /* ignore */_a) { /* ignore */ }
+                try {
+                    streamer.teardown();
+                }
+                catch ( /* ignore */_b) { /* ignore */ }
+                if (success && fs_1.default.existsSync(tempFile)) {
+                    fs_1.default.renameSync(tempFile, snapFile);
+                    fs_1.default.chmodSync(snapFile, 0o666);
+                    this.image = await fs_1.default.promises.readFile(snapFile);
+                    this.log.info(`[SUCCESS] Captured event live snapshot for ${this.getDisplayName()} (${this.image.length} bytes)`);
+                }
+                else {
+                    try {
+                        if (fs_1.default.existsSync(tempFile))
+                            fs_1.default.unlinkSync(tempFile);
+                    }
+                    catch ( /* ignore */_c) { /* ignore */ }
+                }
+            };
+            proc.on('exit', code => cleanup(code === 0 && fs_1.default.existsSync(tempFile)));
+            setTimeout(() => cleanup(false), 12000);
+        }
+        catch (error) {
+            this.log.debug(`captureStreamSnapshot error: ${(_a = error === null || error === void 0 ? void 0 : error.message) !== null && _a !== void 0 ? _a : error}`, this.getDisplayName());
+        }
+    }
     async getEventImage(eventId, date) {
+        if (!eventId)
+            return false;
         const dateDiff = (Date.now() - date.getTime()) / 1000;
         if (dateDiff > Camera.MAX_EVENT_AGE_SECONDS) {
             this.log.debug(`Camera event image is too old (${dateDiff} sec), ignoring.`, this.getDisplayName());
-            return;
+            return false;
         }
         try {
+            this.log.info(`Requesting event image for ${this.getDisplayName()} (eventId: ${eventId})...`);
             const generateResponse = await this.executeCommand(Commands.Constants.CameraEventImage_GenerateImage, {
                 eventId: eventId
             });
-            if (!generateResponse)
-                return;
+            if (!generateResponse || !generateResponse.url)
+                return false;
             const imageResponse = await axios_1.default.get(generateResponse.url, {
                 headers: {
                     'Authorization': 'Basic ' + generateResponse.token
@@ -87,10 +171,17 @@ class Camera extends Device_1.Device {
                 responseEncoding: 'base64'
             });
             this.image = Buffer.from(imageResponse.data, 'base64');
-            setTimeout(() => this.image = null, 10000);
+            const snapFile = this.getSnapshotFilePath();
+            if (snapFile) {
+                await fs_1.default.promises.writeFile(snapFile, this.image);
+                await fs_1.default.promises.chmod(snapFile, 0o666);
+            }
+            this.log.info(`[SUCCESS] Saved new event snapshot for ${this.getDisplayName()} (${this.image.length} bytes)`);
+            return true;
         }
         catch (error) {
-            this.log.error(`Could not execute event image GET request: ${(0, ApiError_1.describeApiError)(error)}`, this.getDisplayName());
+            this.log.warn(`Could not execute event image GET request for ${this.getDisplayName()}: ${(0, ApiError_1.describeApiError)(error)}`);
+            return false;
         }
     }
     async getCameraLiveStream() {
@@ -149,25 +240,23 @@ class Camera extends Device_1.Device {
         if (this.isEventStale(event))
             return;
         lodash_1.default.forEach(event.resourceUpdate.events, (value, key) => {
+            var _a;
             switch (key) {
                 case Events.Constants.CameraMotion:
                 case Events.Constants.CameraPerson:
                     if (event.eventThreadState && event.eventThreadState != Events_1.ThreadStateType.STARTED)
                         return;
-                    this.getVideoProtocol()
-                        .then(protocol => {
-                        if (protocol === Traits.ProtocolType.WEB_RTC) {
-                            if (this.onMotion)
-                                this.onMotion();
-                        }
-                        else {
-                            this.getEventImage(value.eventId, new Date(event.timestamp))
-                                .then(() => {
-                                if (this.onMotion)
-                                    this.onMotion();
-                            });
-                        }
-                    });
+                    if (this.onMotion)
+                        this.onMotion();
+                    {
+                        const eventId = ((_a = value) === null || _a === void 0 ? void 0 : _a.eventId) || event.eventId;
+                        this.getEventImage(eventId, new Date(event.timestamp))
+                            .then(ok => {
+                            if (!ok)
+                                this.captureStreamSnapshot();
+                        })
+                            .catch(() => this.captureStreamSnapshot());
+                    }
                     break;
                 case Events.Constants.CameraSound:
                     if (event.eventThreadState && event.eventThreadState != Events_1.ThreadStateType.STARTED)
@@ -185,4 +274,6 @@ class Camera extends Device_1.Device {
 }
 exports.Camera = Camera;
 Camera.MAX_EVENT_AGE_SECONDS = 30;
+Camera.DEFAULT_SNAPSHOT_DIR = '/var/lib/homebridge/nest-snapshots';
+Camera.DEFAULT_FFMPEG_PATH = '/usr/local/bin/ffmpeg';
 //# sourceMappingURL=Camera.js.map

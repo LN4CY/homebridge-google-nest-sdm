@@ -26,7 +26,6 @@ exports.Doorbell = void 0;
 const Camera_1 = require("./Camera");
 const Events = __importStar(require("./Events"));
 const lodash_1 = __importDefault(require("lodash"));
-const Traits = __importStar(require("./Traits"));
 const Events_1 = require("./Events");
 class Doorbell extends Camera_1.Camera {
     getDisplayName() {
@@ -37,25 +36,22 @@ class Doorbell extends Camera_1.Camera {
         if (this.isEventStale(event))
             return;
         lodash_1.default.forEach(event.resourceUpdate.events, (value, key) => {
+            var _a;
             switch (key) {
                 case Events.Constants.DoorbellChime:
-                    const eventValue = value;
                     if (event.eventThreadState && event.eventThreadState != Events_1.ThreadStateType.STARTED)
                         return;
-                    this.getVideoProtocol()
-                        .then(protocol => {
-                        if (protocol === Traits.ProtocolType.WEB_RTC) {
-                            if (this.onRing)
-                                this.onRing();
-                        }
-                        else {
-                            this.getEventImage(eventValue.eventId, new Date(event.timestamp))
-                                .then(() => {
-                                if (this.onRing)
-                                    this.onRing();
-                            });
-                        }
-                    });
+                    if (this.onRing)
+                        this.onRing();
+                    {
+                        const eventId = ((_a = value) === null || _a === void 0 ? void 0 : _a.eventId) || event.eventId;
+                        this.getEventImage(eventId, new Date(event.timestamp))
+                            .then(ok => {
+                            if (!ok)
+                                this.captureStreamSnapshot();
+                        })
+                            .catch(() => this.captureStreamSnapshot());
+                    }
                     break;
             }
         });
