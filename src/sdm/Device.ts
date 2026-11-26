@@ -3,6 +3,7 @@ import * as Events from './Events';
 import {Logger} from "homebridge";
 import _ from "lodash";
 import {describeApiError, isRateLimited} from "./ApiError";
+import {Config} from "../Config";
 
 export abstract class Device {
     protected smartdevicemanagement: google.smartdevicemanagement_v1.Smartdevicemanagement;
@@ -10,15 +11,29 @@ export abstract class Device {
     protected lastRefresh: number;
     protected displayName: string|null|undefined;
     protected log: Logger;
+    protected config: Partial<Config>;
     constructor(smartdevicemanagement: google.smartdevicemanagement_v1.Smartdevicemanagement,
                 device: google.smartdevicemanagement_v1.Schema$GoogleHomeEnterpriseSdmV1Device,
-                log: Logger) {
+                log: Logger,
+                config?: Config) {
         this.smartdevicemanagement = smartdevicemanagement;
         this.device = device;
         this.lastRefresh = Date.now();
+        let customName = (device.traits as Record<string, any> | undefined)?.['sdm.devices.traits.Info']?.customName as string | undefined;
+        if (config?.deviceNameOverrides && device.name) {
+            const matchedKey = Object.keys(config.deviceNameOverrides).find(
+                key => device.name === key || device.name!.includes(key)
+            );
+            if (matchedKey) {
+                customName = config.deviceNameOverrides[matchedKey];
+            }
+        }
         const parent = <google.smartdevicemanagement_v1.Schema$GoogleHomeEnterpriseSdmV1ParentRelation|undefined>_.find(device.parentRelations, relation => relation.displayName);
-        this.displayName = parent?.displayName;
+        const rawName = customName || parent?.displayName || '';
+        const sanitized = rawName.replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
+        this.displayName = sanitized || undefined;
         this.log = log;
+        this.config = config || {};
     }
 
     event(event: Events.Event): void {

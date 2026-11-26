@@ -9,5 +9,8 @@ export type Config = {
     showFan?: boolean,
     fanDuration?: number,
     analyzeDuration?: number,
-    probeSize?: number
+    probeSize?: number,
+    snapshotDir?: string,
+    ffmpegPath?: string,
+    deviceNameOverrides?: Record<string, string>
 }

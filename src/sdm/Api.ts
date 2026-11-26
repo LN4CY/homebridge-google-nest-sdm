@@ -18,11 +18,13 @@ export class SmartDeviceManagement {
     private pubSubClient: pubsub.PubSub | undefined;
     private subscription: pubsub.Subscription | undefined;
     private projectId: string;
+    private config: Config;
     private log: Logger;
     private devices: Device[] | undefined;
     private subscribed = true;
 
     constructor(config: Config, log: Logger) {
+        this.config = config;
         this.log = log;
 
         this.oauth2Client = new google.Auth.OAuth2Client(
@@ -59,7 +61,7 @@ export class SmartDeviceManagement {
                 if (!this.devices)
                     return;
 
-                this.log.debug('Event received: ' + message.data.toString());
+                this.log.info('[Nest Pub/Sub] Event received: ' + message.data.toString());
 
                 // This callback runs asynchronously, long after the try/catch below
                 // has returned, so anything thrown here is an unhandled exception
@@ -120,15 +122,15 @@ export class SmartDeviceManagement {
                 .map(device => {
                     switch (device.type) {
                         case 'sdm.devices.types.DOORBELL':
-                            return new Doorbell(this.smartdevicemanagement, device, this.log)
+                            return new Doorbell(this.smartdevicemanagement, device, this.log, this.config)
                         case 'sdm.devices.types.CAMERA':
-                            return new Camera(this.smartdevicemanagement, device, this.log)
+                            return new Camera(this.smartdevicemanagement, device, this.log, this.config)
                         case 'sdm.devices.types.DISPLAY':
-                            return new Display(this.smartdevicemanagement, device, this.log)
+                            return new Display(this.smartdevicemanagement, device, this.log, this.config)
                         case 'sdm.devices.types.THERMOSTAT':
-                            return new Thermostat(this.smartdevicemanagement, device, this.log)
+                            return new Thermostat(this.smartdevicemanagement, device, this.log, this.config)
                         default:
-                            return new UnknownDevice(this.smartdevicemanagement, device, this.log);
+                            return new UnknownDevice(this.smartdevicemanagement, device, this.log, this.config);
                     }
                 })
                 .value();
